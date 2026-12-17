@@ -1,0 +1,132 @@
+# Wifi-bewegingsmelder met radarscanner op een LILYGO T-Display (ESP32)
+# Versie 4
+#
+# Geen beweging: groene radarscanner. Beweging: rood scherm "BEWEGING".
+# Kalibreren / geen wifi: oranje scherm.
+# Detectie: ESPectre (meet verstoring van het wifi-signaal, geen camera).
+#
+# Maak naast dit bestand een bestand "secrets.yaml" met:
+#   wifi_ssid: "naam van jouw wifi"
+#   wifi_password: "jouw wachtwoord"
+
+esphome:
+  name: wifi-radar
+  friendly_name: Wifi radar
+
+esp32:
+  board: esp32dev
+  # Heeft jouw T-Display maar 4 MB flash? Zet dit dan op 4MB.
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+logger:
+api:
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+
+espectre:
+  traffic_generator_mode: wifi_raw
+
+binary_sensor:
+  - platform: espectre
+    motion:
+      id: motion
+      name: Beweging
+
+spi:
+  clk_pin: 18
+  mosi_pin: 19
+
+switch:
+  - platform: gpio
+    pin: 4
+    id: backlight
+    name: Scherm
+    restore_mode: ALWAYS_ON
+
+font:
+  - file: "gfonts://Roboto@700"
+    id: groot
+    size: 34
+  - file: "gfonts://Roboto"
+    id: klein
+    size: 18
+
+color:
+  - id: rood
+    hex: "D00000"
+  - id: oranje
+    hex: "C07000"
+
+globals:
+  - id: frame
+    type: int
+    initial_value: "0"
+
+# Teller voor de animatie; ververst het scherm 10x per seconde
+interval:
+  - interval: 100ms
+    then:
+      - lambda: id(frame) += 1;
+      - component.update: scherm
+
+display:
+  - platform: mipi_spi
+    id: scherm
+    model: T-DISPLAY
+    data_rate: 40MHz
+    rotation: 90
+    color_depth: 16
+    buffer_size: 25%
+    update_interval: never
+    lambda: |-
+      int x = it.get_width() / 2, y = it.get_height() / 2;
+      if (!wifi::global_wifi_component->is_connected()) {
+        it.fill(id(oranje));
+        it.print(x, y, id(klein), TextAlign::CENTER, "Geen wifi");
+      } else if (!id(motion).has_state()) {
+        it.fill(id(oranje));
+        it.print(x, y, id(klein), TextAlign::CENTER, "Kalibreren, even stil");
+      } else if (id(motion).state) {
+        it.fill(id(rood));
+        it.print(x, y, id(groot), TextAlign::CENTER, "BEWEGING");
+      } else {
+        const int cx = 120, cy = 130, R = 122;
+        const float RAD = 0.0174533f;
+        it.fill(Color(0, 0, 0));
+
+        // zwaai van 0 naar 180 graden en terug
+        int t = (id(frame) * 6) % 360;
+        int hoek = t <= 180 ? t : 360 - t;
+        int richting = t <= 180 ? 1 : -1;
+
+        // uitdovend spoor achter de straal
+        for (int i = 7; i >= 0; i--) {
+          int a = hoek - richting * i * 5;
+          int b = a - richting * 5;
+          if (a < 0 || a > 180 || b < 0 || b > 180) continue;
+          it.filled_triangle(cx, cy,
+            cx - (int) (R * cosf(a * RAD)), cy - (int) (R * sinf(a * RAD)),
+            cx - (int) (R * cosf(b * RAD)), cy - (int) (R * sinf(b * RAD)),
+            Color(0, 150 - i * 18, 0));
+        }
+
+        Color raster(0, 90, 20);
+        for (int r = 30; r <= 120; r += 30) it.circle(cx, cy, r, raster);
+        for (int a = 30; a < 180; a += 30)
+          it.line(cx, cy, cx - (int) (R * cosf(a * RAD)), cy - (int) (R * sinf(a * RAD)), raster);
+        it.filled_rectangle(0, cy + 1, it.get_width(), it.get_height() - cy - 1, Color(0, 0, 0));
+        it.line(0, cy, it.get_width() - 1, cy, raster);
+
+        // heldere straal
+        it.line(cx, cy, cx - (int) (R * cosf(hoek * RAD)), cy - (int) (R * sinf(hoek * RAD)), Color(120, 255, 120));
+        it.filled_circle(cx, cy, 3, Color(120, 255, 120));
+
+        it.print(3, 2, id(klein), Color(0, 200, 60), "SCAN");
+      }
